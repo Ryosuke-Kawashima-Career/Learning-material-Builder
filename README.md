@@ -100,6 +100,31 @@ A round passes when no high-severity issue is left. Otherwise the problems go to
 | `--fresh` | Redo research and the quiz even if `content.json` exists. |
 | `--timeout SEC` | Time one tool round may take (default 900). |
 | `--mock` | Use the hand-written `sample_content.json` and `sample_quiz.json` and make no Gemini calls. The topic is then always "Intro to RAG". |
+| `--feedback "..."` | Your own feedback on a finished build: runs one more round on the final deck, with your text at the top of `feedback.md`. The new deck becomes the final one. |
+
+## Use it in the browser (GUI)
+
+```powershell
+uv run streamlit run gui.py
+```
+
+It opens at <http://localhost:8501>.
+
+- **Lecture picker** (top of the sidebar): every lecture in `outputs/`, newest first, including ones built from the command line. Pick **➕ New lecture**, enter a topic and press **Build**, or pick an existing lecture to view it (**Rebuild** runs it again with the current options).
+- **Runs happen in the background.** A progress box shows the latest log lines, and the rest of the page stays usable: you can switch to other lectures while one is running (marked ⏳). Results appear as soon as they exist: content, quiz and sources right after research, and each round's deck when that round is reviewed.
+
+The tabs show:
+
+- **Slides**: each slide as an image (with speaker notes) and a button to download the deck. The images are made by Microsoft PowerPoint, so they need Windows with PowerPoint installed; without it, the tab shows each slide's text instead.
+- **Content**: the generated sections and a table of claims with their fact-check status and a link to each source.
+- **Quiz**: each question with its options; open "Answer and source" for the answer, explanation and a link to the source. Questions the checker doubts are marked.
+- **Sources**: every source as a clickable link, with its URL check, and the pages Google Search found.
+- **Review**: `report.md`, or the issues per finished round while a run is going.
+- **Files**: every file of the lecture (`final/`, each `round-N/`, logs). Pick one to read it or open a deck, download it, or press **Open folder** to open it in Explorer.
+
+Type feedback in the chat box at the bottom, such as "Make slide 4 shorter". Each message runs one more round (`studio.py --feedback`) in the background with the generator chosen in the sidebar; the reply and the new deck appear when it's done. The conversation is saved in `outputs/<topic>/chat.json`. The `mock` generator only reacts to feedback about the quiz or the References slide; use `claude` or `codex` for real changes.
+
+The GUI runs `studio.py` as a separate process (its output goes to `outputs/<topic>/run.log`) and reads the files it writes, so the GUI and the command line give the same results.
 
 ## Limitations
 
