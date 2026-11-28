@@ -1,18 +1,28 @@
 # Learning Material Builder
 
-Turns a lecture topic into an **editable PowerPoint draft** built on a slide template. On each run it:
+Makes **reliable lecture material**: an editable PowerPoint deck plus a follow-up quiz, where every fact and every quiz answer comes from a checked source.
 
-1. **Researches** the topic with Gemini and Google Search, preferring primary sources (papers, official docs, specs).
-2. **Checks** that every cited URL loads, and **fact-checks** every claim against its source.
-3. **Fills** the template's slides with the content, putting the citations and fact-check results in the speaker notes.
+The work is split:
 
-The instructor then reviews and edits the deck. Claims that need a human check are marked `[CHECK]`.
+| Job | Who does it |
+| :--- | :--- |
+| Research, sources, fact-check, quiz | **This app** (Gemini with Google Search) |
+| Writing and designing the slides | **An external AI coding tool** run from the command line: Claude Code (`claude`), Codex (`codex`) or Gemini CLI (`gemini`) |
+| Checking the deck and asking for fixes | **This app**: it reviews each deck and sends the problems back to the tool, for a few rounds |
+
+```text
+topic ─► research + fact-check ─► quiz ─► brief.md ─► AI tool writes deck.pptx ─► review ─► problems? ─► feedback.md ─► AI tool fixes the deck ─► ...
+```
 
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) (it installs Python for you)
 - A Gemini API key: get one at <https://aistudio.google.com/apikey>
 - The slide template at `templates/lecture_slides_template.pptx`. It isn't stored in git, so copy it there if it's missing.
+- At least one AI coding tool, signed in:
+  - **Claude Code**: run `claude` once and sign in. Fastest in testing (about 3 min per deck).
+  - **Codex**: run `codex` once and sign in; the model in `~/.codex/config.toml` must be one your account can use.
+  - **Gemini CLI**: run `gemini`, then `/auth`, and choose the Gemini API key. Google no longer supports its personal Google-account sign-in.
 - Windows, macOS or Linux. PowerPoint, Google Slides or LibreOffice to open the result.
 
 ## Setup
@@ -27,75 +37,82 @@ Copy-Item .env.example .env
 
 Then open `.env` and set `GEMINI_API_KEY`. On macOS/Linux use `cp .env.example .env`.
 
-## Generate the decks
+Quick check that needs no API key and no AI tool (a few seconds):
 
-The same command works for any topic. These are the two topics used for testing:
+```powershell
+uv run studio.py --topic "Intro to RAG" --mock --generator mock --out outputs/demo-mock
+```
+
+## Make a deck and quiz
+
+```powershell
+uv run studio.py --topic "Intro to RAG" --generator claude
+```
+
+Use `--generator codex` or `--generator gemini` for the other tools. A run with Claude takes about 4 minutes and prints its progress:
+
+```text
+[1/4] Researching 'Intro to RAG' with gemini-3.5-flash + Google Search ...
+[2/4] Writing slide content ...
+[3/4] Checking 5 source URLs ...
+[4/4] Fact-checking 8 claims with Google Search ...
+[1b] Writing the quiz from 7 verified claims ...
+[1] Content pack: 8 usable claims, 5 quiz questions
+[2] Round 1: generating with claude ...
+[3] Round 1: checking slide content against the verified facts ...
+[3] Round 1: 0 issues, 0 high
+[5] Final deck from round 1: outputs\intro-to-rag\final
+```
+
+Running the same topic again reuses the saved research (`content.json`) and skips about 1.5 minutes. Add `--fresh` to research it again.
+
+### Results
+
+`outputs/<topic>/final/`:
+
+| File | What it is |
+| :--- | :--- |
+| `deck.pptx` | The editable deck: content slides with a `[S#]` source marker after each fact, one slide per quiz question (answers only in the speaker notes), and a References slide. |
+| `quiz.md` | The quiz for students, then an answer key with an explanation and source for each answer. Doubtful questions are marked `[CHECK]`. |
+| `sources.md` | Every source, every claim with its fact-check status, and all pages Google Search found. |
+| `report.md` | Issues found in each round, and those still open in the final deck. |
+
+`outputs/<topic>/round-N/` keeps each round's files: `brief.md` (what the tool was asked to do), the tool's `make_deck.py` and `generator.log`, `review.json`, and from round 2 on `feedback.md` and `previous.pptx`.
+
+### What the review checks
+
+- **Facts:** Gemini compares every factual statement on the slides with the verified facts. Statements that aren't in them, or that contradict them, are sent back to be fixed.
+- **Sources:** each content slide has `[S#]` markers, every marker is a known source, and the last slide lists all cited sources.
+- **Quiz:** every question is on a slide, copied exactly; answers aren't shown on the slide; each answer is in the speaker notes. Gemini also checks that each answer follows from its fact and that only one answer is right.
+- **Layout:** 8–12 content slides, text that's too long for its box or runs off the slide, more than 2 fonts, leftover placeholder text.
+
+A round passes when no high-severity issue is left. Otherwise the problems go to the tool as `feedback.md` for the next round. The final deck is the round with the fewest high-severity issues.
+
+### Options
+
+| Option | Meaning |
+| :--- | :--- |
+| `--topic "..."` | Lecture topic (required). |
+| `--generator NAME` | Who writes the slides: `claude`, `codex`, `gemini`, or `mock` (the old fixed-template builder; no AI tool needed). |
+| `--rounds N` | Maximum write/review rounds (default 2). |
+| `--out DIR` | Output folder (default: `outputs/<topic>`). Use different folders to compare tools. |
+| `--model NAME` | Gemini model for research and checks (default: `gemini-3.5-flash`, or `GEMINI_MODEL` from `.env`). It must support Google Search grounding. |
+| `--fresh` | Redo research and the quiz even if `content.json` exists. |
+| `--timeout SEC` | Time one tool round may take (default 900). |
+| `--mock` | Use the hand-written `sample_content.json` and `sample_quiz.json` and make no Gemini calls. The topic is then always "Intro to RAG". |
+
+## Limitations
+
+- The fact-check is done by Gemini with Google Search. Each cited URL is checked to load, but the claim isn't compared with the page text. Review anything marked `[CHECK]`.
+- The layout checks work on text and box sizes, not on how the slide looks. Small text spills and slides with lots of empty space can get through, so look through the deck before using it.
+- The AI tools run with permission to write files and run `uv` in their round folder. Codex runs in its sandbox with no network access, so it relies on `python-pptx` already being in the uv cache. Running any of the `uv run` commands above puts it there.
+
+## The first version: `build_deck.py`
+
+`build_deck.py` is the original pipeline. It fills a fixed set of 9 template slides with researched content itself, with no outside AI tool and no quiz. It still works, and `studio.py` reuses its research code:
 
 ```powershell
 uv run build_deck.py --topic "Intro to RAG"
 ```
 
-```powershell
-uv run build_deck.py --topic "WebAssembly basics"
-```
-
-Each run takes about 1–2 minutes and prints its progress:
-
-```text
-[1/4] Researching 'Intro to RAG' with gemini-3.5-flash + Google Search ...
-      8 pages found
-[2/4] Writing slide content ...
-[3/4] Checking 6 source URLs ...
-[4/4] Fact-checking 11 claims with Google Search ...
-Wrote outputs\intro-to-rag\deck.pptx
-Wrote outputs\intro-to-rag\sources.md
-```
-
-Results go to `outputs/<topic>/`:
-
-| File | What it is |
-| :--- | :--- |
-| `deck.pptx` | The editable 9-slide deck. Each slide's speaker notes list its claims, sources and fact-check status. |
-| `sources.md` | Every source (primary or not, URL check result), every claim with its status (`verified` / `partially_verified` / `unverified`) and a note, and all pages Google Search found. |
-| `content.json` | All generated data, including the raw research notes. |
-
-Gemini's output varies between runs, so regenerating gives a different (but similarly structured) deck.
-
-## Options
-
-| Option | Meaning |
-| :--- | :--- |
-| `--topic "..."` | Lecture topic (required). |
-| `--out DIR` | Output folder (default: `outputs/<topic>`). |
-| `--model NAME` | Gemini model (default: `gemini-3.5-flash`, or `GEMINI_MODEL` from `.env`). It must support Google Search grounding. |
-| `--mock` | Build a deck from `sample_content.json` with no API calls and no key. Use it to check the setup. |
-
-Quick setup check, which needs no API key:
-
-```powershell
-uv run build_deck.py --topic "Intro to RAG" --mock --out outputs/mock
-```
-
-## How the deck is built
-
-The template's 14 sample slides keep their design on the slides themselves, so the script fills a fixed set of them in place and deletes the rest:
-
-| Deck slide | Template slide | Content |
-| :--- | :--- | :--- |
-| 1 | 1 | Cover |
-| 2 | 2 | Agenda (filled in from the slide titles) |
-| 3 | 4 | Introduction |
-| 4 | 5 | Four key points |
-| 5 | 6 | Five details plus a "key idea" box |
-| 6 | 7 | Why it matters |
-| 7 | 9 | Two-column comparison |
-| 8 | 13 | Summary |
-| 9 | 14 | Q&A (full reference list in the speaker notes) |
-
-The template's text boxes are small, so every text field has a length limit (`LIMITS` in `build_deck.py`). When Gemini writes something too long, the script asks it to shorten that text.
-
-## Limitations
-
-- The fact-check is done by Gemini with Google Search. The script checks that each cited URL loads, but doesn't compare the claim with the page text. Always review claims marked `[CHECK]`.
-- The slide structure is fixed (9 slides). Diagrams and reference-file input aren't supported yet.
-- Length limits count characters, so a title made of very wide letters can still wrap. Fix it in PowerPoint if that happens.
+Add `--mock` to build from `sample_content.json` with no API calls. Results go to `outputs/<topic>/`: `deck.pptx`, `sources.md` and `content.json`. If you use the same topic with `studio.py`, give one of them a different `--out` folder, because `studio.py` reads a `content.json` it finds there only when that file came from `studio.py`.

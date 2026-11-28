@@ -118,6 +118,135 @@ def write_quiz_md(quiz, sources, path, flagged=()):
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+# ------------------------------------------------------- Gemini: quiz + content check
+
+QUIZ_PROMPT = """Write a follow-up quiz for students after a lecture on "{topic}".
+
+Use ONLY these verified facts. Each question tests exactly one fact; do not use a fact
+twice. Test understanding of an important idea, not trivia such as author names.
+
+Facts:
+{facts}
+
+Write {n} questions: {n_mc} multiple choice and {n_sa} short answer.
+- multiple choice: exactly 4 different options, exactly one of them correct; the wrong
+  options must be clearly wrong according to the facts. "answer" is the correct option,
+  copied exactly.
+- short answer: "options" is []; "answer" is a short model answer.
+- "explanation": one sentence saying why, based on the fact.
+- "claim_id" and "source_id": the fact's ids, exactly as given.
+
+Return ONLY a JSON object (no markdown fences):
+{{"quiz": [{{"type": "multiple_choice" | "short_answer", "question": "...", "options": [...],
+  "answer": "...", "explanation": "...", "claim_id": "C1", "source_id": "S1"}}]}}
+"""
+
+CONTENT_CHECK_PROMPT = """You check lecture slides on "{topic}" against a list of verified facts.
+
+Verified facts (the ONLY allowed source of factual content):
+{facts}
+
+Slides (number: text):
+{slides}
+
+Quiz (answers are not on the slides):
+{quiz}
+
+1. For every FACTUAL statement on the slides, give a verdict:
+   - "supported": it says the same as one of the facts (paraphrase, shortening or a fair
+     summary of several facts is fine),
+   - "unsupported": it states something not found in the facts,
+   - "contradicts": it conflicts with a fact.
+   Skip titles, section labels, navigation, numbering, footers, quiz slides, the References
+   slide and non-factual phrases (e.g. "Today we look at..."). Diagrams labels count only
+   if they make a factual claim.
+2. For each quiz question: does the answer follow from its fact ("answer_ok"), and could
+   another option or answer also be judged correct ("ambiguous")?
+3. List ids of important facts that no slide covers.
+
+Return ONLY a JSON object (no markdown fences):
+{{"statements": [{{"slide": 3, "text": "...", "verdict": "supported" | "unsupported" | "contradicts",
+   "claim_id": "C1" or null, "note": "short reason"}}],
+  "quiz": [{{"id": "Q1", "answer_ok": true, "ambiguous": false, "note": "short reason"}}],
+  "uncovered": ["C4"]}}
+"""
+
+N_QUIZ, N_MC = 5, 3
+
+
+def facts_text(claims):
+    return "\n".join(f"- {c['id']} [{c['source_id']}]: {c['claim']}" for c in claims)
+
+
+def make_quiz(client, model, content):
+    """Plan step 1b: one Gemini call, code checks, one retry for questions that fail."""
+    verified = [c for c in claims_of(content) if c["status"] == "verified" and c.get("source_id")]
+    n = min(N_QUIZ, len(verified))
+    if n == 0:
+        print("      warning: no verified claims, so no quiz")
+        return []
+    n_mc = min(N_MC, n)
+    quiz, used = [], set()
+    for attempt in range(2):
+        missing = n - len(quiz)
+        if missing <= 0:
+            break
+        free = [c for c in verified if c["id"] not in used]
+        need_mc = max(0, n_mc - sum(q["type"] == "multiple_choice" for q in quiz))
+        need_mc = min(need_mc, missing)
+        prompt = QUIZ_PROMPT.format(topic=content["topic"], facts=facts_text(free), n=missing,
+                                    n_mc=need_mc, n_sa=missing - need_mc)
+        result, _ = v1.ask(client, model, prompt, as_json=True)
+        for q in result.get("quiz", [])[:missing]:
+            q.setdefault("options", [])
+            q["id"] = f"Q{len(quiz) + 1}"
+            problems = check_quiz(quiz + [q], content)
+            if problems:
+                print(f"      dropped a question: {problems[-1]}")
+                continue
+            quiz.append(q)
+            used.add(q["claim_id"])
+    for i, q in enumerate(quiz, 1):   # renumber after drops
+        q["id"] = f"Q{i}"
+    return quiz
+
+
+def content_check(client, model, deck_path, content, quiz):
+    """Plan step 3, Gemini part: are the slide statements backed by the verified facts?"""
+    prs = Presentation(deck_path)
+    slides = "\n".join(f"{n}: " + slide_info(s)["text"].replace("\n", " / ")
+                       for n, s in enumerate(prs.slides, 1))
+    quiz_txt = "\n".join(f"- {q['id']} (fact {q['claim_id']}): {q['question']} "
+                         f"Options: {q.get('options') or '-'} Answer: {q['answer']}" for q in quiz)
+    prompt = CONTENT_CHECK_PROMPT.format(topic=content["topic"], facts=facts_text(
+        usable_claims(content)), slides=slides, quiz=quiz_txt or "(none)")
+    result, _ = v1.ask(client, model, prompt, as_json=True)
+    issues = []
+    for st in result.get("statements", []):
+        verdict = st.get("verdict")
+        if verdict in ("unsupported", "contradicts"):
+            what = "is not in the verified facts" if verdict == "unsupported" else \
+                "contradicts the verified facts"
+            issues.append({"slide": int(st.get("slide") or 0), "kind": verdict, "severity": "high",
+                           "message": f'"{st.get("text", "")[:120]}" {what} '
+                                      f'({st.get("note", "")}). Remove it or replace it with a '
+                                      "fact from brief.md."})
+    for r in result.get("quiz", []):
+        if r.get("answer_ok") is False or r.get("ambiguous"):
+            kind = "quiz_answer_wrong" if r.get("answer_ok") is False else "quiz_ambiguous"
+            # severity "app": this app's own quiz is at fault, not the deck. Not sent as
+            # feedback and doesn't block a round; flagged [CHECK] in quiz.md.
+            issues.append({"slide": 0, "kind": kind, "severity": "app",
+                           "message": f"{r.get('id')}: {r.get('note', '')}"})
+    for cid in result.get("uncovered", []):
+        claim = next((c for c in claims_of(content) if c["id"] == cid), None)
+        if claim:
+            issues.append({"slide": 0, "kind": "uncovered", "severity": "low",
+                           "message": f"Fact {cid} is not on any slide: {claim['claim']} "
+                                      f"[{claim['source_id']}]"})
+    return issues
+
+
 # ------------------------------------------------------------------- generators
 
 PROMPT = ("Read brief.md{fb} in this folder. Write a python-pptx script make_deck.py that "
@@ -138,7 +267,7 @@ GENERATORS = {   # claude + codex pass the Step 0 test; gemini is still blocked 
 }
 
 
-def run_cli(name, folder, has_feedback):
+def run_cli(name, folder, has_feedback, timeout=900):
     prompt = PROMPT.format(fb=PROMPT_FB if has_feedback else "")
     cmd = GENERATORS[name](prompt)
     exe = shutil.which(cmd[0])
@@ -146,12 +275,13 @@ def run_cli(name, folder, has_feedback):
         return f"{cmd[0]} not found on PATH"
     try:
         r = subprocess.run([exe, *cmd[1:]], cwd=folder, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=600, stdin=subprocess.DEVNULL)
+                           encoding="utf-8", errors="replace", timeout=timeout,
+                           stdin=subprocess.DEVNULL)
         (folder / "generator.log").write_text(r.stdout + "\n--- stderr ---\n" + r.stderr,
                                               encoding="utf-8")
         return None if r.returncode == 0 else f"{name} exited with code {r.returncode}"
     except subprocess.TimeoutExpired:
-        return f"{name} timed out after 600 s"
+        return f"{name} timed out after {timeout} s"
 
 
 def mock_generate(content, quiz, folder, has_feedback):
@@ -285,14 +415,20 @@ def review(deck_path, content, quiz):
     slides = [slide_info(s) for s in prs.slides]
     known = {s["id"] for s in content["sources"]}
 
-    # Which slides hold quiz questions
-    quiz_slide = {}
+    # Which slides hold quiz questions: exact match, else a close match (reworded)
+    quiz_slide, reworded = {}, {}
+    all_paras = [(n, p) for n, s in enumerate(slides, 1) for p in s["text"].split("\n") if p.strip()]
+    similarity = lambda a, b: difflib.SequenceMatcher(None, norm(a), norm(b)).ratio()
     for q in quiz:
         for n, s in enumerate(slides, 1):
             if norm(q["question"]) in norm(s["text"]):
                 quiz_slide[q["id"]] = n
                 break
-    quiz_slides = set(quiz_slide.values())
+        else:
+            best = max(all_paras, key=lambda np: similarity(np[1], q["question"]), default=None)
+            if best and similarity(best[1], q["question"]) > 0.6:
+                reworded[q["id"]] = best[0]
+    quiz_slides = set(quiz_slide.values()) | set(reworded.values())
 
     content_count = len(slides) - len(quiz_slides)
     if not SLIDES_MIN <= content_count <= SLIDES_MAX:
@@ -348,16 +484,12 @@ def review(deck_path, content, quiz):
                 + ", ".join(f"[{i}]" for i in missing) + ".")
 
     # Quiz
-    all_paras = [(n, p) for n, s in enumerate(slides, 1) for p in s["text"].split("\n") if p.strip()]
     for q in quiz:
         n = quiz_slide.get(q["id"])
         if n is None:
-            best = max(all_paras, key=lambda np: difflib.SequenceMatcher(
-                None, norm(np[1]), norm(q["question"])).ratio(), default=(0, ""))
-            ratio = difflib.SequenceMatcher(None, norm(best[1]), norm(q["question"])).ratio()
-            if ratio > 0.6:
-                add(best[0], "quiz_reworded", "high", f'{q["id"]}: the question was reworded. '
-                    f'Use exactly: "{q["question"]}"')
+            if q["id"] in reworded:
+                add(reworded[q["id"]], "quiz_reworded", "high", f'{q["id"]}: the question was '
+                    f'reworded. Use exactly: "{q["question"]}"')
             else:
                 add(0, "quiz_missing", "high", f'{q["id"]} is missing. Add a quiz slide with: '
                     f'"{q["question"]}"')
@@ -385,7 +517,8 @@ def high_count(issues):
 def write_feedback(issues, path):
     by_slide = defaultdict(list)
     for i in issues:
-        by_slide[i["slide"]].append(i)
+        if i["severity"] != "app":   # quiz problems of this app's own making
+            by_slide[i["slide"]].append(i)
     lines = ["# Feedback from the reviewer", "",
              "Fix every item below in previous.pptx and save the result as deck.pptx. "
              "Change nothing else. Facts, sources and quiz text must stay exactly as in brief.md.", ""]
@@ -408,7 +541,7 @@ def write_report(rounds, final_round, final_issues, path, generator, mock):
                      f"| {kinds or '-'} |")
     lines += ["", f"Final deck: round {final_round} (fewest high-severity issues).", "",
               "## Still open in the final deck", ""]
-    order = {"high": 0, "medium": 1, "low": 2}
+    order = {"app": 0, "high": 1, "medium": 2, "low": 3}
     grouped = Counter((order[i["severity"]], i["slide"], i["severity"], i["kind"], i["message"])
                       for i in final_issues)
     lines += [f"- slide {s or '-'} [{sev}] {kind}: {msg}" + (f" (x{k})" if k > 1 else "")
@@ -427,21 +560,40 @@ def main():
     ap.add_argument("--mock", action="store_true",
                     help="Use sample_content.json + sample_quiz.json, no Gemini calls")
     ap.add_argument("--out", help="Output folder (default: outputs/<topic>)")
+    ap.add_argument("--model", default=v1.os.environ.get("GEMINI_MODEL", v1.DEFAULT_MODEL),
+                    help=f"Gemini model (default: {v1.DEFAULT_MODEL})")
+    ap.add_argument("--timeout", type=int, default=900,
+                    help="Seconds one generator round may take (default 900)")
+    ap.add_argument("--fresh", action="store_true",
+                    help="Redo research + quiz even if content.json exists")
     args = ap.parse_args()
 
-    if not args.mock:
-        sys.exit("Live research + quiz generation arrive in Step 3. Use --mock for now.")
     if not v1.TEMPLATE.exists():
         sys.exit(f"Template not found: {v1.TEMPLATE} (see README).")
 
     out = Path(args.out) if args.out else ROOT / "outputs" / v1.slugify(args.topic)
     out.mkdir(parents=True, exist_ok=True)
+    client = None if args.mock else v1.gemini_client()
 
     # 1. Content pack + 1b. quiz
-    content = json.loads(v1.SAMPLE.read_text(encoding="utf-8"))
-    if args.topic.lower() != content["topic"].lower():
-        print(f"Note: --mock always uses the sample topic '{content['topic']}'.")
-    quiz = json.loads(SAMPLE_QUIZ.read_text(encoding="utf-8"))
+    cached = out / "content.json"
+    if args.mock:
+        content = json.loads(v1.SAMPLE.read_text(encoding="utf-8"))
+        if args.topic.lower() != content["topic"].lower():
+            print(f"Note: --mock always uses the sample topic '{content['topic']}'.")
+        quiz = json.loads(SAMPLE_QUIZ.read_text(encoding="utf-8"))
+    elif cached.exists() and not args.fresh and json.loads(
+            cached.read_text(encoding="utf-8")).get("live_topic") == args.topic:
+        content = json.loads(cached.read_text(encoding="utf-8"))
+        quiz = content.pop("quiz")
+        print(f"[1] Reusing {cached} (use --fresh to redo research)")
+    else:
+        content = v1.research(args.topic, args.model)
+        print(f"[1b] Writing the quiz from {sum(c['status'] == 'verified' for c in claims_of(content))} "
+              "verified claims ...")
+        quiz = make_quiz(client, args.model, content)
+        content["live_topic"] = args.topic
+    content.pop("claims", None)
     problems = check_quiz(quiz, content)
     if problems:
         sys.exit("Quiz check failed:\n  " + "\n  ".join(problems))
@@ -453,6 +605,8 @@ def main():
     print(f"[1] Content pack: {len(usable_claims(content))} usable claims, {len(quiz)} quiz questions")
 
     # 2-4. Generate -> review -> feedback
+    for old in out.glob("round-*"):   # rounds from an earlier run would look like this run's
+        shutil.rmtree(old)
     rounds = []
     for n in range(1, args.rounds + 1):
         folder = out / f"round-{n}"
@@ -469,8 +623,11 @@ def main():
         if args.generator == "mock":
             error = mock_generate(content, quiz, folder, has_fb)
         else:
-            error = run_cli(args.generator, folder, has_fb)
+            error = run_cli(args.generator, folder, has_fb, args.timeout)
         issues = review(folder / "deck.pptx", content, quiz)
+        if client and not any(i["kind"] in ("no_deck", "broken_deck") for i in issues):
+            print(f"[3] Round {n}: checking slide content against the verified facts ...")
+            issues += content_check(client, args.model, folder / "deck.pptx", content, quiz)
         (folder / "review.json").write_text(json.dumps(issues, indent=2, ensure_ascii=False),
                                             encoding="utf-8")
         rounds.append({"n": n, "issues": issues, "error": error})
@@ -491,8 +648,8 @@ def main():
         final_n, final_issues = best["n"], best["issues"]
     else:
         final_n, final_issues = "-", rounds[-1]["issues"]
-    flagged = {q["id"] for q in quiz for i in final_issues
-               if i["kind"].startswith("quiz") and i["message"].startswith(q["id"])}
+    flagged = {q["id"] for q in quiz for i in final_issues   # the quiz itself is doubtful
+               if i["severity"] == "app" and i["message"].startswith(q["id"] + ":")}
     write_quiz_md(quiz, sources, final_dir / "quiz.md", flagged)
     v1.write_sources_md(content, final_dir / "sources.md", mock=args.mock)
     write_report(rounds, final_n, final_issues, final_dir / "report.md", args.generator, args.mock)
