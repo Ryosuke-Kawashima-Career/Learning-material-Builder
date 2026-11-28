@@ -1,0 +1,156 @@
+{
+  "topic": "Intro to RAG",
+  "title": "Intro to\nRAG",
+  "subtitle": "Lecture draft: Intro to RAG",
+  "presenter": "Prepared by: Course Instructor",
+  "organization": "Lecture Series",
+  "date": "2026",
+  "intro": {
+    "title": "What is RAG?",
+    "subtitle": "LLMs that look things up",
+    "body": "RAG combines a pretrained generator (parametric memory) with a retriever over an external document index (non-parametric memory). The model reads retrieved passages before it answers, so outputs can cite sources and reflect knowledge that is not in its weights.",
+    "citations": [
+      {
+        "claim": "RAG combines pretrained parametric memory with a dense vector index of documents accessed by a neural retriever.",
+        "source_id": "S1",
+        "status": "verified"
+      }
+    ]
+  },
+  "key_points": {
+    "title": "The RAG\nPipeline",
+    "points": [
+      "Index: split documents into chunks and embed them as vectors.",
+      "Retrieve: embed the user query and find the most similar chunks.",
+      "Augment: insert the retrieved chunks into the prompt as context.",
+      "Generate: the LLM answers using that context and cites it."
+    ],
+    "citations": [
+      {
+        "claim": "Dense retrieval embeds queries and passages into a shared vector space.",
+        "source_id": "S2",
+        "status": "verified"
+      },
+      {
+        "claim": "Vector similarity search can be scaled to billions of vectors on GPUs.",
+        "source_id": "S4",
+        "status": "verified"
+      }
+    ]
+  },
+  "details": {
+    "title": "Design Choices",
+    "bullets": [
+      "Chunking: chunk size and overlap trade context against precision.",
+      "Retriever: dense retrieval beat BM25 by 9-19% top-20 accuracy in DPR.",
+      "Vector store: libraries like FAISS enable fast similarity search.",
+      "Context order: models use the start and end of long context best.",
+      "Hybrid search: combining keyword and dense search may raise recall."
+    ],
+    "callout_title": "Key idea",
+    "callout": "Retrieval quality limits answer quality: bad context in, bad answer out.",
+    "citations": [
+      {
+        "claim": "DPR outperforms a strong BM25 system by 9%-19% absolute in top-20 passage retrieval accuracy.",
+        "source_id": "S2",
+        "status": "verified"
+      },
+      {
+        "claim": "FAISS is a library for efficient similarity search, including on GPUs.",
+        "source_id": "S4",
+        "status": "verified"
+      },
+      {
+        "claim": "LLM performance is often highest when relevant information is at the beginning or end of the context.",
+        "source_id": "S5",
+        "status": "verified"
+      },
+      {
+        "claim": "Hybrid keyword + dense search improves recall.",
+        "source_id": null,
+        "status": "unverified"
+      }
+    ]
+  },
+  "why_it_matters": {
+    "title": "Why RAG\nMatters",
+    "body": "Knowledge can be updated by changing the index instead of retraining the model, and answers can point to their sources so users can check them.",
+    "citations": [
+      {
+        "claim": "Retrieved documents give provenance for generated answers and allow knowledge to be updated.",
+        "source_id": "S1",
+        "status": "verified"
+      }
+    ]
+  },
+  "comparison": {
+    "title": "RAG vs. Fine-tuning",
+    "left_title": "RAG",
+    "left": "Adds external, updatable knowledge at query time. Answers can cite sources. Quality depends on the retriever.",
+    "right_title": "Fine-tuning",
+    "right": "Changes model weights to learn style, format or domain behaviour. Knowledge is fixed until the next training run.",
+    "citations": [
+      {
+        "claim": "RAG approaches are categorized as Naive, Advanced and Modular RAG and compared with fine-tuning.",
+        "source_id": "S3",
+        "status": "verified"
+      }
+    ]
+  },
+  "summary": {
+    "title": "Summary",
+    "points": [
+      "RAG = retriever + generator.",
+      "Retrieval quality drives answer quality.",
+      "Evaluate retrieval and answers separately."
+    ],
+    "citations": [
+      {
+        "claim": "Ragas provides reference-free evaluation of RAG pipelines, covering retrieval and generation.",
+        "source_id": "S6",
+        "status": "verified"
+      }
+    ]
+  },
+  "closing": {
+    "title": "Q&A"
+  },
+  "sources": [
+    {
+      "id": "S1",
+      "title": "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks (Lewis et al., 2020)",
+      "url": "https://arxiv.org/abs/2005.11401",
+      "primary": true
+    },
+    {
+      "id": "S2",
+      "title": "Dense Passage Retrieval for Open-Domain Question Answering (Karpukhin et al., 2020)",
+      "url": "https://arxiv.org/abs/2004.04906",
+      "primary": true
+    },
+    {
+      "id": "S3",
+      "title": "Retrieval-Augmented Generation for Large Language Models: A Survey (Gao et al., 2023)",
+      "url": "https://arxiv.org/abs/2312.10997",
+      "primary": false
+    },
+    {
+      "id": "S4",
+      "title": "Billion-scale similarity search with GPUs (Johnson et al., 2017)",
+      "url": "https://arxiv.org/abs/1702.08734",
+      "primary": true
+    },
+    {
+      "id": "S5",
+      "title": "Lost in the Middle: How Language Models Use Long Contexts (Liu et al., 2023)",
+      "url": "https://arxiv.org/abs/2307.03172",
+      "primary": true
+    },
+    {
+      "id": "S6",
+      "title": "RAGAS: Automated Evaluation of Retrieval Augmented Generation (Es et al., 2023)",
+      "url": "https://arxiv.org/abs/2309.15217",
+      "primary": true
+    }
+  ]
+}

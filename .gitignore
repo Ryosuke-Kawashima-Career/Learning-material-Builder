@@ -1,0 +1,7 @@
+dev/
+templates/
+.env
+
+outputs/
+.venv/
+__pycache__/
