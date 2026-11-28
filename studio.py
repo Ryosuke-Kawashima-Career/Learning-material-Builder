@@ -529,7 +529,8 @@ def write_feedback(issues, path):
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def write_report(rounds, final_round, final_issues, path, generator, mock):
+def write_report(rounds, final_round, final_issues, path, generator, mock,
+                 reason="fewest high-severity issues"):
     lines = [f"# Build report", "", f"Generator: `{generator}`" + (" (mock content)" if mock else ""),
              "", "| Round | Result | High | Medium | Low | Issues by kind |",
              "| :--- | :--- | ---: | ---: | ---: | :--- |"]
@@ -539,7 +540,7 @@ def write_report(rounds, final_round, final_issues, path, generator, mock):
         result = r["error"] or ("pass" if not sev["high"] else "issues")
         lines.append(f"| {r['n']} | {result} | {sev['high']} | {sev['medium']} | {sev['low']} "
                      f"| {kinds or '-'} |")
-    lines += ["", f"Final deck: round {final_round} (fewest high-severity issues).", "",
+    lines += ["", f"Final deck: round {final_round} ({reason}).", "",
               "## Still open in the final deck", ""]
     order = {"app": 0, "high": 1, "medium": 2, "low": 3}
     grouped = Counter((order[i["severity"]], i["slide"], i["severity"], i["kind"], i["message"])
@@ -547,6 +548,97 @@ def write_report(rounds, final_round, final_issues, path, generator, mock):
     lines += [f"- slide {s or '-'} [{sev}] {kind}: {msg}" + (f" (x{k})" if k > 1 else "")
               for (_, s, sev, kind, msg), k in sorted(grouped.items())] or ["- none"]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+# ------------------------------------------------------------------------- rounds
+
+def run_round(out, n, content, quiz, generator, client, model, timeout,
+              prev_deck=None, prev_issues=(), teacher=""):
+    """One generate -> review round in out/round-n. With prev_deck, the generator gets
+    previous.pptx and feedback.md (teacher text first, then the reviewer's issues)."""
+    folder = out / f"round-{n}"
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir()
+    shutil.copy(out / "brief.md", folder / "brief.md")
+    shutil.copy(v1.TEMPLATE, folder / "template.pptx")
+    has_fb = prev_deck is not None
+    if has_fb:
+        shutil.copy(prev_deck, folder / "previous.pptx")
+        fb = folder / "feedback.md"
+        write_feedback(prev_issues, fb)
+        if teacher:
+            fb.write_text(f"# Teacher feedback (most important)\n\n{teacher.strip()}\n\n"
+                          + fb.read_text(encoding="utf-8"), encoding="utf-8")
+    print(f"[2] Round {n}: generating with {generator} ...")
+    if generator == "mock":
+        error = mock_generate(content, quiz, folder, has_fb)
+    else:
+        error = run_cli(generator, folder, has_fb, timeout)
+    issues = review(folder / "deck.pptx", content, quiz)
+    if client and not any(i["kind"] in ("no_deck", "broken_deck") for i in issues):
+        print(f"[3] Round {n}: checking slide content against the verified facts ...")
+        issues += content_check(client, model, folder / "deck.pptx", content, quiz)
+    (folder / "review.json").write_text(json.dumps(issues, indent=2, ensure_ascii=False),
+                                        encoding="utf-8")
+    print(f"[3] Round {n}: {len(issues)} issues, {high_count(issues)} high"
+          + (f" ({error})" if error else ""))
+    return {"n": n, "issues": issues, "error": error}
+
+
+def finalize(out, rounds, content, quiz, generator, mock, prefer_last=False):
+    """Step 5: copy the best round's deck to final/ and write quiz, sources and report.
+    Best = fewest high issues (later round on a tie); prefer_last = take the last round
+    that has a deck (the teacher asked for that change)."""
+    with_deck = [r for r in rounds if (out / f"round-{r['n']}" / "deck.pptx").exists()]
+    final_dir = out / "final"
+    final_dir.mkdir(exist_ok=True)
+    if with_deck:
+        best = with_deck[-1] if prefer_last else \
+            min(with_deck, key=lambda r: (high_count(r["issues"]), -r["n"]))
+        shutil.copy(out / f"round-{best['n']}" / "deck.pptx", final_dir / "deck.pptx")
+        final_n, final_issues = best["n"], best["issues"]
+    else:
+        final_n, final_issues = "-", rounds[-1]["issues"]
+    flagged = {q["id"] for q in quiz for i in final_issues   # the quiz itself is doubtful
+               if i["severity"] == "app" and i["message"].startswith(q["id"] + ":")}
+    sources = {s["id"]: s for s in content["sources"]}
+    write_quiz_md(quiz, sources, final_dir / "quiz.md", flagged)
+    v1.write_sources_md(content, final_dir / "sources.md", mock=mock)
+    write_report(rounds, final_n, final_issues, final_dir / "report.md", generator, mock,
+                 "the teacher's latest feedback" if prefer_last else "fewest high-severity issues")
+    (final_dir / "state.json").write_text(json.dumps({"round": final_n, "generator": generator}),
+                                          encoding="utf-8")
+    print(f"[5] Final deck from round {final_n}: {final_dir}")
+
+
+def round_numbers(out):
+    return sorted(int(p.name.split("-")[1]) for p in out.glob("round-*")
+                  if p.name.split("-")[1].isdigit())
+
+
+def revise(out, teacher, generator, client, model, timeout, mock):
+    """--feedback: one more round on the current final deck, led by the teacher's text."""
+    pack_path = out / "content.json"
+    if not pack_path.exists() or not (out / "final" / "deck.pptx").exists():
+        sys.exit(f"No finished build in {out}. Build first, then send feedback.")
+    content = json.loads(pack_path.read_text(encoding="utf-8"))
+    quiz = content.pop("quiz")
+    content.pop("claims", None)
+    nums = round_numbers(out)
+    rounds = [{"n": k, "error": None, "issues": json.loads(
+        (out / f"round-{k}" / "review.json").read_text(encoding="utf-8"))}
+        for k in nums if (out / f"round-{k}" / "review.json").exists()]
+    state = out / "final" / "state.json"
+    final_n = json.loads(state.read_text(encoding="utf-8")).get("round") if state.exists() else None
+    prev_issues = next((r["issues"] for r in rounds if r["n"] == final_n),
+                       rounds[-1]["issues"] if rounds else [])
+    n = (nums[-1] if nums else 0) + 1
+    print(f"[4] Teacher feedback -> round {n}")
+    rounds.append(run_round(out, n, content, quiz, generator, client, model, timeout,
+                            prev_deck=out / "final" / "deck.pptx", prev_issues=prev_issues,
+                            teacher=teacher))
+    finalize(out, rounds, content, quiz, generator, mock, prefer_last=True)
 
 
 # ------------------------------------------------------------------------- main
@@ -566,6 +658,8 @@ def main():
                     help="Seconds one generator round may take (default 900)")
     ap.add_argument("--fresh", action="store_true",
                     help="Redo research + quiz even if content.json exists")
+    ap.add_argument("--feedback", metavar="TEXT",
+                    help="Teacher feedback: run one more round on the current final deck")
     args = ap.parse_args()
 
     if not v1.TEMPLATE.exists():
@@ -574,6 +668,10 @@ def main():
     out = Path(args.out) if args.out else ROOT / "outputs" / v1.slugify(args.topic)
     out.mkdir(parents=True, exist_ok=True)
     client = None if args.mock else v1.gemini_client()
+
+    if args.feedback:
+        revise(out, args.feedback, args.generator, client, args.model, args.timeout, args.mock)
+        return
 
     # 1. Content pack + 1b. quiz
     cached = out / "content.json"
@@ -609,51 +707,17 @@ def main():
         shutil.rmtree(old)
     rounds = []
     for n in range(1, args.rounds + 1):
-        folder = out / f"round-{n}"
-        if folder.exists():
-            shutil.rmtree(folder)
-        folder.mkdir()
-        shutil.copy(out / "brief.md", folder / "brief.md")
-        shutil.copy(v1.TEMPLATE, folder / "template.pptx")
-        has_fb = n > 1
-        if has_fb:
-            shutil.copy(out / f"round-{n - 1}" / "deck.pptx", folder / "previous.pptx")
-            write_feedback(rounds[-1]["issues"], folder / "feedback.md")
-        print(f"[2] Round {n}: generating with {args.generator} ...")
-        if args.generator == "mock":
-            error = mock_generate(content, quiz, folder, has_fb)
-        else:
-            error = run_cli(args.generator, folder, has_fb, args.timeout)
-        issues = review(folder / "deck.pptx", content, quiz)
-        if client and not any(i["kind"] in ("no_deck", "broken_deck") for i in issues):
-            print(f"[3] Round {n}: checking slide content against the verified facts ...")
-            issues += content_check(client, args.model, folder / "deck.pptx", content, quiz)
-        (folder / "review.json").write_text(json.dumps(issues, indent=2, ensure_ascii=False),
-                                            encoding="utf-8")
-        rounds.append({"n": n, "issues": issues, "error": error})
-        print(f"[3] Round {n}: {len(issues)} issues, {high_count(issues)} high"
-              + (f" ({error})" if error else ""))
-        if error and not (folder / "deck.pptx").exists():
+        prev = out / f"round-{n - 1}" / "deck.pptx" if n > 1 else None
+        r = run_round(out, n, content, quiz, args.generator, client, args.model, args.timeout,
+                      prev_deck=prev, prev_issues=rounds[-1]["issues"] if rounds else ())
+        rounds.append(r)
+        if r["error"] and not (out / f"round-{n}" / "deck.pptx").exists():
             break
-        if high_count(issues) == 0:
+        if high_count(r["issues"]) == 0:
             break
 
     # 5. Final: fewest high issues; on a tie, the later round
-    with_deck = [r for r in rounds if (out / f"round-{r['n']}" / "deck.pptx").exists()]
-    final_dir = out / "final"
-    final_dir.mkdir(exist_ok=True)
-    if with_deck:
-        best = min(with_deck, key=lambda r: (high_count(r["issues"]), -r["n"]))
-        shutil.copy(out / f"round-{best['n']}" / "deck.pptx", final_dir / "deck.pptx")
-        final_n, final_issues = best["n"], best["issues"]
-    else:
-        final_n, final_issues = "-", rounds[-1]["issues"]
-    flagged = {q["id"] for q in quiz for i in final_issues   # the quiz itself is doubtful
-               if i["severity"] == "app" and i["message"].startswith(q["id"] + ":")}
-    write_quiz_md(quiz, sources, final_dir / "quiz.md", flagged)
-    v1.write_sources_md(content, final_dir / "sources.md", mock=args.mock)
-    write_report(rounds, final_n, final_issues, final_dir / "report.md", args.generator, args.mock)
-    print(f"[5] Final deck from round {final_n}: {final_dir}")
+    finalize(out, rounds, content, quiz, args.generator, args.mock)
 
 
 if __name__ == "__main__":
