@@ -39,7 +39,7 @@
     ]
   },
   "details": {
-    "title": "Design Choices",
+    "title": "Design\nChoices",
     "bullets": [
       "Chunking: chunk size and overlap trade context against precision.",
       "Retriever: dense retrieval beat BM25 by 9-19% top-20 accuracy in DPR.",
