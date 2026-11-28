@@ -586,6 +586,12 @@ def run_round(out, n, content, quiz, generator, client, model, timeout,
     return {"n": n, "issues": issues, "error": error}
 
 
+def flagged_quiz(quiz, issues):
+    """Ids of quiz questions the content check found doubtful (this app's own fault)."""
+    return {q["id"] for q in quiz for i in issues
+            if i["severity"] == "app" and i["message"].startswith(q["id"] + ":")}
+
+
 def finalize(out, rounds, content, quiz, generator, mock, prefer_last=False):
     """Step 5: copy the best round's deck to final/ and write quiz, sources and report.
     Best = fewest high issues (later round on a tie); prefer_last = take the last round
@@ -600,10 +606,8 @@ def finalize(out, rounds, content, quiz, generator, mock, prefer_last=False):
         final_n, final_issues = best["n"], best["issues"]
     else:
         final_n, final_issues = "-", rounds[-1]["issues"]
-    flagged = {q["id"] for q in quiz for i in final_issues   # the quiz itself is doubtful
-               if i["severity"] == "app" and i["message"].startswith(q["id"] + ":")}
     sources = {s["id"]: s for s in content["sources"]}
-    write_quiz_md(quiz, sources, final_dir / "quiz.md", flagged)
+    write_quiz_md(quiz, sources, final_dir / "quiz.md", flagged_quiz(quiz, final_issues))
     v1.write_sources_md(content, final_dir / "sources.md", mock=mock)
     write_report(rounds, final_n, final_issues, final_dir / "report.md", generator, mock,
                  "the teacher's latest feedback" if prefer_last else "fewest high-severity issues")
