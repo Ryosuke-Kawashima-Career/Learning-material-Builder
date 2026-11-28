@@ -100,6 +100,22 @@ A round passes when no high-severity issue is left. Otherwise the problems go to
 | `--fresh` | Redo research and the quiz even if `content.json` exists. |
 | `--timeout SEC` | Time one tool round may take (default 900). |
 | `--mock` | Use the hand-written `sample_content.json` and `sample_quiz.json` and make no Gemini calls. The topic is then always "Intro to RAG". |
+| `--feedback "..."` | Your own feedback on a finished build: runs one more round on the final deck, with your text at the top of `feedback.md`. The new deck becomes the final one. |
+
+## Use it in the browser (GUI)
+
+```powershell
+uv run streamlit run gui.py
+```
+
+It opens at <http://localhost:8501>. Set the topic and options in the sidebar and press **Build**; the progress shows live. When the build is done, the tabs show:
+
+- **Slides**: each slide as an image (with speaker notes) and a button to download `deck.pptx`. The images are made by Microsoft PowerPoint, so they need Windows with PowerPoint installed; without it, the tab shows each slide's text instead.
+- **Content**, **Quiz**, **Sources**, **Review**: the generated sections with a table of claims and their fact-check status, `quiz.md`, `sources.md` and `report.md`.
+
+Type feedback in the chat box at the bottom, such as "Make slide 4 shorter". Each message runs one more round (`studio.py --feedback`) with the generator chosen in the sidebar, then the tabs show the new deck. The `mock` generator only reacts to feedback about the quiz or the References slide; use `claude` or `codex` for real changes.
+
+The GUI runs `studio.py` as a separate process and reads the files it writes in `outputs/<topic>/`, so the GUI and the command line give the same results.
 
 ## Limitations
 

@@ -7,5 +7,6 @@ dependencies = [
     "httpx>=0.29.0",
     "python-dotenv>=1.2.4",
     "python-pptx>=1.0.2",
+    "pywin32>=312 ; sys_platform == 'win32'",
     "streamlit>=1.67.0",
 ]
