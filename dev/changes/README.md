@@ -1,0 +1,1 @@
+For consequential behavior changes copy dev/templates/change.md here. Keep current specs intact during discussion. On acceptance merge the revised spec, tests and code together. Link the PR and remove the proposal once the decision is recorded.

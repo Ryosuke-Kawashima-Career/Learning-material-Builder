@@ -1,7 +1,19 @@
-dev/
-templates/
+/templates/
 .env
 
 outputs/
 .venv/
 __pycache__/
+/dev/workspace/*
+!/dev/workspace/README.md
+/dev/output/*/
+
+# Course documents: not for redistribution. Only the index is tracked.
+/dev/context/references/pjt05/*
+!/dev/context/references/pjt05/README.md
+# Supplied template and generated decks are never committed (PJT05 M-7)
+*.pptx
+# No PDFs or slide decks anywhere in the shared context
+/dev/context/**/*.pdf
+/dev/context/**/*.ppt
+/dev/context/**/*.pptx

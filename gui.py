@@ -4,7 +4,7 @@
 
 The GUI starts studio.py as a background process (log in outputs/<slug>/run.log) and reads
 the files it writes in outputs/<slug>/, so the page stays usable while a build runs.
-See dev/plans/GUI_implementation_plan.md and dev/plans/GUI_fixes_plan.md.
+See dev/specs/003-studio-gui/.
 """
 
 import json
