@@ -5,7 +5,7 @@
 
 This app owns the content (facts, sources, quiz). An external LLM CLI writes the
 deck. This app reviews the deck and sends feedback for a few rounds.
-See dev/plans/source_content_implementation_plan.md.
+See dev/specs/002-slide-studio/.
 """
 
 import argparse
