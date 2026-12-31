@@ -126,6 +126,14 @@ Type feedback in the chat box at the bottom, such as "Make slide 4 shorter". Eac
 
 The GUI runs `studio.py` as a separate process (its output goes to `outputs/<topic>/run.log`) and reads the files it writes, so the GUI and the command line give the same results.
 
+## Tests
+
+```powershell
+uv run python scripts/check.py
+```
+
+This checks the spec folders in `dev/specs/`, then runs the tests in `tests/` and the deck review cases in `evals/`. It makes no API calls and needs no AI tool. Without the slide template, the checks that need it are skipped. The GUI and real Gemini answers aren't covered.
+
 ## Limitations
 
 - The fact-check is done by Gemini with Google Search. Each cited URL is checked to load, but the claim isn't compared with the page text. Review anything marked `[CHECK]`.
